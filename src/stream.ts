@@ -45,20 +45,24 @@ export default class Stream extends EventEmitter {
 		let pool = this.sharedConnectionPools.find(p => p.channel === channel);
 
 		if (pool == null) {
+			log(`useSharedConnection: creating new pool for channel ${channel}`);
 			pool = new Pool(this, channel);
 			this.sharedConnectionPools.push(pool);
 		}
 		if (this.listenerCount('main') === 0) {
+			log(`useSharedConnection: no listeners for 'main', connecting to channel ${channel}`);
 			const connection = new SharedConnection(this, channel, pool);
 			this.sharedConnections.push(connection);
 			return connection;
 		} else {
 			// すでに接続済みのチャンネルがある場合は
 			// そのチャンネルの接続を再利用する
+			log(`useSharedConnection: checking existing connections for channel ${channel}`);
 			const connection = this.sharedConnections.find(c => c.channel === channel);
 			if (connection) {
 				return connection;
 			} else {
+				log(`useSharedConnection: no existing connection found, creating new connection for channel ${channel}`);
 				const connection = new SharedConnection(this, channel, pool);
 				this.sharedConnections.push(connection);
 				return connection;
@@ -68,11 +72,13 @@ export default class Stream extends EventEmitter {
 
 	@bindThis
 	public removeSharedConnection(connection: SharedConnection) {
+		log(`removeSharedConnection: removing connection for channel ${connection.channel}`);
 		this.sharedConnections = this.sharedConnections.filter(c => c !== connection);
 	}
 
 	@bindThis
 	public connectToChannel(channel: string, params?: any): NonSharedConnection {
+		log(`connectToChannel: connecting to non-shared channel ${channel}`);
 		const connection = new NonSharedConnection(this, channel, params);
 		this.nonSharedConnections.push(connection);
 		return connection;
@@ -80,6 +86,7 @@ export default class Stream extends EventEmitter {
 
 	@bindThis
 	public disconnectToChannel(connection: NonSharedConnection) {
+		log(`disconnectToChannel: disconnecting from non-shared channel ${connection.channel}`);
 		this.nonSharedConnections = this.nonSharedConnections.filter(c => c !== connection);
 	}
 
@@ -88,6 +95,7 @@ export default class Stream extends EventEmitter {
 	 */
 	@bindThis
 	private onOpen() {
+		log(`onOpen`);
 		const isReconnect = this.state == 'reconnecting';
 
 		this.state = 'connected';
@@ -102,6 +110,7 @@ export default class Stream extends EventEmitter {
 
 		// チャンネル再接続
 		if (isReconnect) {
+			log(`onOpen: Reconnected, resending connect messages for shared connections and non-shared connections`);
 			this.sharedConnectionPools.forEach(p => {
 				p.connect();
 			});
@@ -116,6 +125,7 @@ export default class Stream extends EventEmitter {
 	 */
 	@bindThis
 	private onClose() {
+		log(`onClose`);
 		this.state = 'reconnecting';
 		this.emit('_disconnected_');
 	}
@@ -127,6 +137,7 @@ export default class Stream extends EventEmitter {
 	private onMessage(message) {
 		this.sentTime = new Date();
 		const { type, body } = JSON.parse(message.data);
+		this.log(`onMessage: ${body?.body?.id}`);
 
 		if (type == 'channel') {
 			const id = body.id;
@@ -154,7 +165,7 @@ export default class Stream extends EventEmitter {
 	 */
 	@bindThis
 	public send(typeOrPayload, payload?) {
-		// this.log(`send`);
+		this.log(`send`);
 		this.sentTime = new Date();
 		const data = payload === undefined ? typeOrPayload : {
 			type: typeOrPayload,
@@ -175,7 +186,7 @@ export default class Stream extends EventEmitter {
 	 */
 	@bindThis
 	public close() {
-		// this.log(`close`);
+		this.log(`close`);
 		this.stream.removeEventListener('open', this.onOpen);
 		this.stream.removeEventListener('message', this.onMessage);
 	}
@@ -216,6 +227,7 @@ class Pool {
 	@bindThis
 	public dec() {
 		this.users--;
+		log(`dec: ${this.users}`);
 
 		// そのコネクションの利用者が誰もいなくなったら
 		if (this.users === 0) {

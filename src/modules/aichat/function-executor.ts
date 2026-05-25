@@ -6,6 +6,7 @@ import { AVAILABLE_FUNCTIONS } from './functions.js';
 
 export type FunctionCall = {
 	name: string;
+	id?: string;
 	arguments: Record<string, any>;
 };
 

@@ -19,7 +19,7 @@ type AiChat = {
 	fromMention: boolean;
 	friendName?: string;
 	grounding?: boolean;
-	history?: { role: string; content: string }[];
+	history?: { role: string; content?: string; parts?: GeminiParts }[];
 	userId?: string;
 };
 type base64File = {
@@ -61,6 +61,11 @@ type CallGeminiOptions  = {
 	userId?: string,
 };
 
+type GeminiCoreResponse = {
+	text: string;
+	parts: GeminiParts;
+};
+
 type AiChatHist = {
 	postId: string;
 	createdAt: number;
@@ -70,7 +75,8 @@ type AiChatHist = {
 	grounding?: boolean;
 	history?: {
 		role: string;
-		content: string;
+		content?: string;
+		parts?: GeminiParts;
 	}[];
 };
 
@@ -102,18 +108,16 @@ const YOUTUBE_SHORT_URL = 'https://youtu.be/';
 
 const GEMINI_PREFIX = 'https://generativelanguage.googleapis.com/v1beta/models/'
 const GEMINI_25_FLASH_MODEL = 'gemini-2.5-flash';
+const GEMINI_35_FLASH_MODEL = 'gemini-3.5-flash';
 const GEMINI_FLASH_LATEST_MODEL = 'gemini-flash-latest';
-// const GEMINI_3_FLASH_MODEL = 'gemini-3-flash';// 2026年1月時点ではオススメしない
 const GEMINI_25_PRO_MODEL = 'gemini-2.5-pro';
-const GEMINI_20_FLASH_MODEL = 'gemini-2.0-flash';
-// const GEMINI_25_FLASH_IMAGE_MODEL = 'gemini-2.5-flash-image';// 2026年1月時点では有料APIのみ
+const GEMINI_20_FLASH_PREVIEW_IMAGE_MODEL = 'gemini-2.0-flash-preview-image-generation';
 const GEMINI_SUFFIX = ':generateContent';
 const GEMINI_25_FLASH_API = `${GEMINI_PREFIX}${GEMINI_25_FLASH_MODEL}${GEMINI_SUFFIX}`;
+const GEMINI_35_FLASH_API = `${GEMINI_PREFIX}${GEMINI_35_FLASH_MODEL}${GEMINI_SUFFIX}`;
 const GEMINI_FLASH_LATEST_API = `${GEMINI_PREFIX}${GEMINI_FLASH_LATEST_MODEL}${GEMINI_SUFFIX}`;
 const GEMINI_25_PRO_API = `${GEMINI_PREFIX}${GEMINI_25_PRO_MODEL}${GEMINI_SUFFIX}`;
-// const GEMINI_20_PRO_API = `${GEMINI_PREFIX}${GEMINI_PRO}${GEMINI_SUFFIX}`;
-const GEMINI_20_FLASH_API = `${GEMINI_PREFIX}${GEMINI_20_FLASH_MODEL}${GEMINI_SUFFIX}`;
-// const GEMINI_25_FLASH_IMAGE_API = `${GEMINI_PREFIX}${GEMINI_25_FLASH_IMAGE_MODEL}${GEMINI_SUFFIX}`;
+const GEMINI_20_FLASH_PREVIEW_IMAGE_API = `${GEMINI_PREFIX}${GEMINI_20_FLASH_PREVIEW_IMAGE_MODEL}${GEMINI_SUFFIX}`;
 
 const PLAMO_API = 'https://api.platform.preferredai.jp/v1/chat/completions';
 
@@ -182,7 +186,7 @@ export default class extends Module {
 	}
 
 	@bindThis
-	private async genTextByGemini(aiChat: AiChat, files:base64File[], isMemory: boolean = false, isCheck: boolean = false): Promise<string> {
+	private async genTextByGemini(aiChat: AiChat, files:base64File[], isMemory: boolean = false, isCheck: boolean = false): Promise<GeminiCoreResponse> {
 		this.log('Generate Text By Gemini...');
 		let parts: GeminiParts = [];
 		const now = new Date().toLocaleString('ja-JP', {
@@ -197,12 +201,12 @@ export default class extends Module {
 		let systemInstructionText = '';
 		let youtubeUrl:string = '';
 		if (!isMemory && !isCheck) {
-			systemInstructionText = aiChat.prompt + 'ただし、リスト記法はMisskeyが対応しておらず、パーサーが壊れるため使用禁止です。列挙する場合は「・」を使ってください。さらにMisskeyではMFM記法を使うため、次のルールを守ってください。引用は行頭に>、フォント変更は$[font.serif テキスト](明朝体風)、$[font.monospace テキスト](等幅フォント)、$[font.cursive テキスト](英数字のみ筆記体)、$[font.fantasy テキスト](英数字のみファンタジー体)が使えます。文字色変更は$[fg.color=f00 テキスト]、背景色変更は$[bg.color=0f0 テキスト]、文字拡大は$[x2 テキスト]、コード表現はバッククオートで囲って`コード`とします。$[...]形式はコマンド、スペース、本文の順に必ず書き、コード表現以外のMFM記法は自由に組み合わせ可能です。背景色(bg.color)はできるだけ使わず、使う場合は明るい色を選び、文字色(fg.color)は人間が読みやすい中間色（暗すぎず明るすぎない色）を選んでください。装飾は使うべきところにだけ使ってください（識別のためなど）。';
+			systemInstructionText = aiChat.prompt + 'ただし、リスト記法はMisskeyが対応しておらず、パーサーが壊れるため使用禁止です。列挙する場合は「・」を使ってください。さらにMisskeyではMFM記法を使うため、次のルールを守ってください。引用は行頭に>、フォント変更は$[font.serif テキスト]:明朝体、$[font.monospace テキスト]:等幅フォント、$[font.cursive テキスト]:英数字のみ筆記体、$[font.fantasy テキスト]:英数字のみファンタジー体が使えます。文字色変更は$[fg.color=f00 テキスト]、背景色変更は$[bg.color=0f0 テキスト]、文字拡大は$[x2 テキスト]、コード表現はバッククオートで囲って`コード`とします。$[...]形式はコマンド、スペース、本文の順に必ず書き、コード表現以外のMFM記法は自由に組み合わせ可能です(その場合は入れ子になります)。bg.colorによる背景色変更はできるだけ使わず、使う場合は明るい色を選び、fg.coloによる文字色変更は人間が読みやすい中間色（暗すぎず明るすぎない色）を選んでください。装飾は使うべきところにだけ使ってください（識別のためなど）。';
 			// LLMは現在時刻を把握していないため、時刻情報を渡す
 			systemInstructionText += 'また、現在日時は' + now + 'であり、これは回答の参考にし、時刻を聞かれるまで時刻情報は提供しないこと(なお、他の日時は無効とすること)。';
 			// 名前を伝えておく
 			if (aiChat.friendName != undefined) {
-				systemInstructionText += 'なお、会話相手の名前は' + aiChat.friendName + 'とする。';
+				systemInstructionText += '会話相手の名前は' + aiChat.friendName + 'とする。';
 			}
 			// ランダムトーク機能(利用者が意図(メンション)せず発動)の場合、ちょっとだけ配慮しておく
 			if (!aiChat.fromMention) {
@@ -309,9 +313,14 @@ export default class extends Module {
 		let contents: GeminiContents[] = [];
 		if (!isMemory && aiChat.history != null) {
 			aiChat.history.forEach(entry => {
+				// partsが存在する場合はそれを使用（thought_signatureなどメタデータを保持）
+				// partsがない場合はcontentからparts配列を生成
+				const contentParts: GeminiParts = entry.parts 
+					? entry.parts 
+					: (entry.content ? [{text: entry.content}] : []);
 				contents.push({
 					role : entry.role,
-					parts: [{text: entry.content}],
+					parts: contentParts,
 				});
 			});
 		}
@@ -321,18 +330,25 @@ export default class extends Module {
 			contents: contents,
 			systemInstruction: systemInstruction,
 		};
-		// 通常の問い合わせ、かつ、設定がある場合、gemini api grounding support. ref:https://github.com/google-gemini/cookbook/blob/09f3b17df1751297798c2b498cae61c6bf710edc/quickstarts/Search_Grounding.ipynb
-		if (!isMemory && !isCheck && aiChat.grounding) {
-			geminiOptions.tools = [{google_search:{}} as any];
-		}
-		// Function Calling対応：通常の問い合わせの場合、利用可能な関数を追加
+
+		const needsSearchWords = aiChat.grounding || /検索|調べて|最新の|調査|明日|過去|去年/.test(aiChat.question);
+		const needsFunctionCallingWords = /タイムライン|さんの|ユーザーの|発言|投稿|サーバーの|ローカル|Misskeyの/.test(aiChat.question);
 		if (!isMemory && !isCheck) {
-			if (!geminiOptions.tools) {
-				geminiOptions.tools = [];
+			if (needsFunctionCallingWords) {
+					geminiOptions.tools = [{
+							functionDeclarations: getGeminiFunctionSchema()
+					}];
 			}
-			(geminiOptions.tools as any[]).push({
-				functionDeclarations: getGeminiFunctionSchema()
-			});
+			else if (needsSearchWords || aiChat.grounding) {
+					// 通常の問い合わせ、かつ、設定がある場合、gemini api grounding support. ref:https://github.com/google-gemini/cookbook/blob/09f3b17df1751297798c2b498cae61c6bf710edc/quickstarts/Search_Grounding.ipynb
+					// Google検索が優先される場合
+					geminiOptions.tools = [{ google_search: {} }];
+			} else {
+					// Function Calling対応：通常の問い合わせの場合、利用可能な関数を追加
+					geminiOptions.tools = [{
+							functionDeclarations: getGeminiFunctionSchema()
+					}];
+			}
 		}
 		let options: CallGeminiOptions = {
 			url: aiChat.api,
@@ -344,19 +360,24 @@ export default class extends Module {
 		};
 
 		this.log(JSON.stringify(options));
-		let responseText:string = await this.genTextByGeminiCore(options);
-		// 結果が空文字だった場合、Gemini Flash API(最新版)で再実行
+		let coreResponse = await this.genTextByGeminiCore(options);
+		let responseText = coreResponse.text;
+		let responseParts = coreResponse.parts;
+		// 結果が空文字だった場合、Gemini Flash API(最新版)で再実行 と思っていたがv3はかなり変更があるのでやめておく
 		if (responseText === '') {
-			this.log('一度エラーになったので、GEMINI_FLASH_LATEST_APIで再実行');
-			options.url = GEMINI_FLASH_LATEST_API;
-			responseText = await this.genTextByGeminiCore(options);
+			this.log('一度エラーになったので、GEMINI_35_FLASH_APIで再実行');
+			options.url = GEMINI_35_FLASH_API;
+			const retryResponse = await this.genTextByGeminiCore(options);
+			responseText = retryResponse.text;
+			responseParts = retryResponse.parts;
 		}
-		return responseText;
+		return { text: responseText, parts: responseParts };
 	}
 
 	@bindThis
-	private async genTextByGeminiCore(options: CallGeminiOptions) {
+	private async genTextByGeminiCore(options: CallGeminiOptions): Promise<GeminiCoreResponse> {
 		let responseText: string = '';
+		let responseParts: GeminiParts = [];
 		try {
 			let res_data: any = null;
 			res_data = await got.post({
@@ -376,6 +397,7 @@ export default class extends Module {
 						this.log(`Function call detected: ${functionCall.name}`);
 						const callData: FunctionCall = {
 							name: functionCall.name,
+							id: functionCall.id,
 							arguments: functionCall.args || {}
 						};
 						// userId が指定されていない場合、現在のユーザーIDを自動入力
@@ -390,21 +412,19 @@ export default class extends Module {
 							// レスポンスが配列の場合、オブジェクトでラップ
 							const responseValue = Array.isArray(parsedResult) ? { items: parsedResult } : parsedResult;
 
+							// モデルのレスポンスパーツ全体を保存（thought_signature等を含む）
 							options.json.contents.push({
 								role: 'model',
-								parts: [{
-									functionCall: {
-										name: callData.name,
-										args: callData.arguments
-									}
-								} as any]
+								parts: parts
 							});
+							// FunctionResponse に id を含める
 							options.json.contents.push({
 								role: 'user',
 								parts: [{
 									functionResponse: {
 										name: callData.name,
-										response: responseValue
+										response: responseValue,
+										...(callData.id && { id: callData.id })
 									}
 								} as any]
 							});
@@ -415,14 +435,17 @@ export default class extends Module {
 				}
 			}
 
-			if (Array.isArray(parts) && parts.length > 0) {
+				if (Array.isArray(parts) && parts.length > 0) {
+				// パーツ全体を保存（thought_signatureなど含む）
+				responseParts = parts;
+				
 				for (let i = 0; i < parts.length; i++) {
 					// 思考過程を出力したやつの場合、無視
 					if (parts[i]?.thought === 'true') continue;
 					const text = parts[i]?.text;
 					// 0か1の文字列の場合はそのまま返す
 					if (typeof text === 'string' && /^[01]$/.test(text)) {
-						return text;
+						return { text, parts: responseParts };
 					}
 					// 上記以外で先頭から末尾が数字と英字で表現できる内容の場合は無視する(LLMのレスポンスがおかしいため)
 					if (typeof text === 'string' && !/^[0-9a-zA-Z]+$/.test(text)) {
@@ -498,7 +521,7 @@ export default class extends Module {
 				this.log(`${err.name}\n${err.message}\n${err.stack}`);
 			}
 		}
-		return responseText;
+		return { text: responseText, parts: responseParts };
 	}
 
 	@bindThis
@@ -647,7 +670,7 @@ export default class extends Module {
 						contentType: 'image/png'
 					});
 
-					const modelName = GEMINI_20_FLASH_MODEL;
+					const modelName = GEMINI_20_FLASH_PREVIEW_IMAGE_MODEL;
 					this.log('Replying with generated image...');
 					msg.reply(`画像を生成しました！\n#AiImage #${modelName}`, { file });
 
@@ -908,7 +931,7 @@ ${memoryText}\n
 				history: [],
 				fromMention: true // 要約はメンションから来たものとする
 			};
-			summary = await this.genTextByGemini(aiChat, [], true);
+			summary = (await this.genTextByGemini(aiChat, [], true)).text;
 		} else if (config.pLaMoApiKey) {
 			const aiChat: AiChat = {
 				question: prompt,
@@ -967,7 +990,7 @@ ${text}\n
 				history: [],
 				fromMention: true // 判定はメンションから来たものとする
 			};
-			responseText = await this.genTextByGemini(aiChat, [], false, true) ?? '';
+			responseText = (await this.genTextByGemini(aiChat, [], false, true)).text ?? '';
 		} else if (config.pLaMoApiKey) {
 			const aiChat: AiChat = {
 				question: prompt,
@@ -990,6 +1013,7 @@ ${text}\n
 	@bindThis
 	private async handleAiChat(exist: AiChatHist, msg: Message) {
 		let text: string | null, aiChat: AiChat;
+		let modelResponseParts: GeminiParts = [];
 		let prompt: string = '';
 		if (config.prompt) {
 			prompt = config.prompt;
@@ -1001,7 +1025,7 @@ ${text}\n
 
 		// Gemini API用にAPIのURLと置き換え用タイプを変更
 		if (msg.includes([KIGO + GEMINI_FLASH])) {
-			exist.api = GEMINI_25_FLASH_API;
+			exist.api = GEMINI_35_FLASH_API;
 			reKigoType = RegExp(KIGO + GEMINI_FLASH, 'i');
 		} else if (msg.includes([KIGO + GEMINI_PRO])) {
 			exist.api = GEMINI_25_PRO_API;
@@ -1049,7 +1073,7 @@ ${text}\n
 				aiChat = {
 					question: question,
 					prompt: prompt,
-					api: GEMINI_25_FLASH_API,
+					api: GEMINI_35_FLASH_API,
 					key: config.geminiProApiKey,
 					history: exist.history,
 					friendName: friendName,
@@ -1062,7 +1086,9 @@ ${text}\n
 				if (exist.grounding) {
 					aiChat.grounding = exist.grounding;
 				}
-				text = await this.genTextByGemini(aiChat, base64Files);
+				const geminiResponse = await this.genTextByGemini(aiChat, base64Files);
+				text = geminiResponse.text;
+				modelResponseParts = geminiResponse.parts;
 				break;
 
 			case TYPE_PLAMO:
@@ -1122,7 +1148,12 @@ ${text}\n
 			exist.history = [];
 		}
 		exist.history.push({ role: 'user', content: question });
-		exist.history.push({ role: 'model', content: processedText });
+		// modelResponsePartsが存在する場合はそれを保存、なければcontentを保存
+		exist.history.push({ 
+			role: 'model', 
+			content: processedText,
+			...(modelResponseParts.length > 0 && { parts: modelResponseParts })
+		});
 		// 履歴が10件を超えた場合、古いものを削除
 		if (exist.history.length > 10) {
 			exist.history.shift();
@@ -1247,7 +1278,7 @@ ${text}\n
 				return null;
 			}
 
-			this.log(`Calling Gemini Image API (${GEMINI_20_FLASH_MODEL})...`);
+			this.log(`Calling Gemini Image API (${GEMINI_20_FLASH_PREVIEW_IMAGE_MODEL})...`);
 			const requestForGeminiImage:any = {
 				headers: {
 					'x-goog-api-key': config.geminiProApiKey,
@@ -1261,9 +1292,9 @@ ${text}\n
 					}]
 				}
 			};
-			this.log('URL: ' + GEMINI_20_FLASH_API + '\nOptions: ' + JSON.stringify(requestForGeminiImage, null, 2).trim());
+			this.log('URL: ' + GEMINI_20_FLASH_PREVIEW_IMAGE_API + '\nOptions: ' + JSON.stringify(requestForGeminiImage, null, 2).trim());
 
-			const response = await got.post(GEMINI_20_FLASH_API, requestForGeminiImage);
+			const response = await got.post(GEMINI_20_FLASH_PREVIEW_IMAGE_API, requestForGeminiImage);
 			const data = response.body as any;
 			const imageData = data?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
 
