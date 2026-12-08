@@ -27,6 +27,18 @@ export default class FunctionExecutor {
 					return await this.executeUsersNotes(functionCall.arguments);
 				case 'notes_local_timeline':
 					return await this.executeNotesLocalTimeline(functionCall.arguments);
+				case 'users_search':
+					return await this.executeUsersSearch(functionCall.arguments);
+				case 'notes_search':
+					return await this.executeNotesSearch(functionCall.arguments);
+				case 'channels_search':
+					return await this.executeChannelsSearch(functionCall.arguments);
+				case 'channels_timeline':
+					return await this.executeChannelsTimeline(functionCall.arguments);
+				case 'notes_conversation':
+					return await this.executeNotesConversation(functionCall.arguments);
+				case 'notes_children':
+					return await this.executeNotesChildren(functionCall.arguments);
 				default:
 					return JSON.stringify({ error: `Unknown function: ${functionCall.name}` });
 			}
@@ -125,6 +137,111 @@ export default class FunctionExecutor {
 			this.log(`API error: ${errorMsg}`);
 			throw new Error(`Failed to fetch local timeline: ${errorMsg}`);
 		}
+	}
+
+	@bindThis
+	private async executeUsersSearch(args: Record<string, any>): Promise<string> {
+		const params = this.pickParams(args, ['offset', 'origin', 'detail']);
+		params.query = this.requireStringArg(args, 'query');
+		params.limit = this.getLimit(args.limit);
+		params.offset = this.getOffset(args.offset);
+		params.origin = params.origin ?? 'combined';
+		params.detail = params.detail ?? true;
+		return this.executeReadFunction('users_search', 'users/search', params);
+	}
+
+	@bindThis
+	private async executeNotesSearch(args: Record<string, any>): Promise<string> {
+		const params = this.pickParams(args, [
+			'rangeStartAt', 'rangeEndAt', 'sinceId', 'untilId', 'sinceDate', 'untilDate',
+			'host', 'userId', 'channelId',
+		]);
+		params.query = this.requireStringArg(args, 'query');
+		params.limit = this.getLimit(args.limit);
+		params.offset = this.getOffset(args.offset);
+		return this.executeReadFunction('notes_search', 'notes/search', params);
+	}
+
+	@bindThis
+	private async executeChannelsSearch(args: Record<string, any>): Promise<string> {
+		const params = this.pickParams(args, ['type']);
+		params.query = this.requireStringArg(args, 'query');
+		params.limit = this.getLimit(args.limit);
+		params.type = params.type ?? 'nameAndDescription';
+		return this.executeReadFunction('channels_search', 'channels/search', params);
+	}
+
+	@bindThis
+	private async executeChannelsTimeline(args: Record<string, any>): Promise<string> {
+		const params = this.pickParams(args, ['sinceId', 'untilId', 'sinceDate', 'untilDate', 'allowPartial']);
+		params.channelId = this.requireStringArg(args, 'channelId');
+		params.limit = this.getLimit(args.limit);
+		return this.executeReadFunction('channels_timeline', 'channels/timeline', params);
+	}
+
+	@bindThis
+	private async executeNotesConversation(args: Record<string, any>): Promise<string> {
+		const params: Record<string, any> = {};
+		params.noteId = this.requireStringArg(args, 'noteId');
+		params.limit = this.getLimit(args.limit);
+		params.offset = this.getOffset(args.offset);
+		return this.executeReadFunction('notes_conversation', 'notes/conversation', params);
+	}
+
+	@bindThis
+	private async executeNotesChildren(args: Record<string, any>): Promise<string> {
+		const params = this.pickParams(args, ['sinceId', 'untilId', 'sinceDate', 'untilDate']);
+		params.noteId = this.requireStringArg(args, 'noteId');
+		params.limit = this.getLimit(args.limit);
+		return this.executeReadFunction('notes_children', 'notes/children', params);
+	}
+
+	@bindThis
+	private async executeReadFunction(
+		functionName: string,
+		endpoint: string,
+		params: Record<string, any>
+	): Promise<string> {
+		const result = await this.ai.api(endpoint, params);
+		return JSON.stringify(this.filterResponse(functionName, result));
+	}
+
+	@bindThis
+	private pickParams(args: Record<string, any>, keys: string[]): Record<string, any> {
+		const params: Record<string, any> = {};
+		for (const key of keys) {
+			if (args[key] !== undefined) {
+				params[key] = args[key];
+			}
+		}
+		return params;
+	}
+
+	@bindThis
+	private requireStringArg(args: Record<string, any>, key: string): string {
+		const value = args[key];
+		if (typeof value !== 'string' || value.trim().length === 0) {
+			throw new Error(`Function argument "${key}" must be a non-empty string.`);
+		}
+		return value.trim();
+	}
+
+	@bindThis
+	private getLimit(value: any): number {
+		const limit = value ?? 10;
+		if (!Number.isInteger(limit)) {
+			throw new Error('Function argument "limit" must be an integer.');
+		}
+		return Math.min(20, Math.max(1, limit));
+	}
+
+	@bindThis
+	private getOffset(value: any): number {
+		const offset = value ?? 0;
+		if (!Number.isInteger(offset) || offset < 0) {
+			throw new Error('Function argument "offset" must be a non-negative integer.');
+		}
+		return offset;
 	}
 
 	@bindThis

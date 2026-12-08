@@ -2,7 +2,7 @@
 
 ## Overview
 
-Function Calling allows the aichat module to dynamically fetch real-time data from the Misskey instance and use it to provide informed responses.
+Function Calling allows the aichat module to dynamically fetch real-time data from the Misskey instance and use it to provide informed responses. It is supported with Gemini and PLaMo.
 
 ## Currently Available Functions
 
@@ -28,6 +28,20 @@ Function Calling allows the aichat module to dynamically fetch real-time data fr
 | untilId | string | | - | Posts before specific note ID |
 | sinceDate | integer | | - | Posts after timestamp |
 | untilDate | integer | | - | Posts before timestamp |
+
+### Other available functions
+
+| Function | What it does |
+|----------|--------------|
+| `notes_local_timeline` | Retrieves recent posts from the local timeline |
+| `users_search` | Searches users by username or display name |
+| `notes_search` | Searches posts by text, optionally filtered by date, user, host, or channel |
+| `channels_search` | Searches channels by name or description |
+| `channels_timeline` | Retrieves posts from a channel |
+| `notes_conversation` | Retrieves the conversation thread for a post |
+| `notes_children` | Retrieves replies to a post |
+
+These functions return at most 20 results per call. Post results are limited to the fields needed to identify and summarize posts.
 
 ## How It Works
 
@@ -142,7 +156,8 @@ If function isn't being called:
 
 ## Limitations
 
-- Functions only work with Gemini API (not PLaMo)
+- Function Calling uses Gemini's native schema or PLaMo's OpenAI-compatible `tools` / `tool_calls` protocol.
+- PLaMo tool calling is disabled for memory summaries and sensitive-content checks.
 - Function results are limited in size to prevent token overflow
 - The AI must decide when to call a function (can't force it)
 - Each function call adds latency to the response

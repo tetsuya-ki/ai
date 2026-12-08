@@ -9,7 +9,7 @@ import urlToJson from '@/utils/url2json.js';
 import got, { HTTPError } from 'got';
 import loki from 'lokijs';
 import FunctionExecutor, { FunctionCall } from './function-executor.js';
-import { getGeminiFunctionSchema } from './functions.js';
+import { getGeminiFunctionSchema, getOpenAIFunctionSchema } from './functions.js';
 
 type AiChat = {
 	question: string;
@@ -59,6 +59,29 @@ type CallGeminiOptions  = {
 	},
 	json: GeminiOptions,
 	userId?: string,
+};
+
+type PLaMoToolCall = {
+	id: string;
+	type: 'function';
+	function: {
+		name: string;
+		arguments: string;
+	};
+};
+type PLaMoMessage = {
+	role: 'system' | 'user' | 'assistant' | 'tool';
+	content: string | null;
+	tool_calls?: PLaMoToolCall[];
+	tool_call_id?: string;
+};
+type PLaMoResponse = {
+	choices?: {
+		message?: {
+			content?: string | null;
+			tool_calls?: PLaMoToolCall[];
+		};
+	}[];
 };
 
 type GeminiCoreResponse = {
@@ -120,6 +143,10 @@ const GEMINI_25_PRO_API = `${GEMINI_PREFIX}${GEMINI_25_PRO_MODEL}${GEMINI_SUFFIX
 const GEMINI_20_FLASH_PREVIEW_IMAGE_API = `${GEMINI_PREFIX}${GEMINI_20_FLASH_PREVIEW_IMAGE_MODEL}${GEMINI_SUFFIX}`;
 
 const PLAMO_API = 'https://api.platform.preferredai.jp/v1/chat/completions';
+const PLAMO_MODEL = 'plamo-3.1-prime';
+const SARASHINA_API = 'https://api.sarashina.ai/v1/chat/completions';
+const SARASHINA_MODEL = 'sarashina3.2-mini-thinking';
+const TYPE_SARASHINA = 'sarashina';
 
 const RANDOMTALK_DEFAULT_PROBABILITY = 0.02;// デフォルトのrandomTalk確率
 const TIMEOUT_TIME = 1000 * 60 * 60 * 0.5;// aichatの返信を監視する時間
@@ -138,6 +165,22 @@ export default class extends Module {
 	private aichatSensitiveWords: string[] = []; // センシティブワードのリスト
 	private timing: number = 0;//センシティブワードのチェックするタイミングを管理する変数(全体で共通)
 	private functionExecutor: FunctionExecutor | undefined;
+
+	@bindThis
+	private getDefaultApiType(): string {
+		const configured = config.aichatDefaultApi?.trim().toLowerCase();
+		if (configured === TYPE_GEMINI && config.geminiProApiKey) return TYPE_GEMINI;
+		if (configured === TYPE_PLAMO && config.pLaMoApiKey) return TYPE_PLAMO;
+		if (configured === TYPE_SARASHINA && config.sarashinaApiKey) return TYPE_SARASHINA;
+		if (config.geminiProApiKey) return TYPE_GEMINI;
+		if (config.pLaMoApiKey) return TYPE_PLAMO;
+		if (config.sarashinaApiKey) return TYPE_SARASHINA;
+		return configured === TYPE_PLAMO
+			? TYPE_PLAMO
+			: configured === TYPE_SARASHINA
+				? TYPE_SARASHINA
+				: TYPE_GEMINI;
+	}
 
 	@bindThis
 	public install() {
@@ -168,9 +211,13 @@ export default class extends Module {
 		this.log('randomTalkProbability:' + this.randomTalkProbability);
 		this.log('randomTalkIntervalMinutes:' + (this.randomTalkIntervalMinutes / (60 * 1000)));
 		this.log('aichatGroundingWithGoogleSearchAlwaysEnabled:' + config.aichatGroundingWithGoogleSearchAlwaysEnabled);
+		this.log('aichatDefaultApi:' + this.getDefaultApiType());
 		// センシティブワードの設定
 		if (config.aichatSensitiveWords) {
-			this.aichatSensitiveWords = config.aichatSensitiveWords.split(',');
+			this.aichatSensitiveWords = config.aichatSensitiveWords
+				.split(',')
+				.map(keyword => keyword.trim())
+				.filter(keyword => keyword.length > 0);
 		}
 
 		// 定期的にデータを取得しaichatRandomTalkを行う
@@ -525,35 +572,159 @@ export default class extends Module {
 	}
 
 	@bindThis
-	private async genTextByPLaMo(aiChat: AiChat) {
+	private async genTextByPLaMo(aiChat: AiChat, enableFunctionCalling: boolean = true) {
 		this.log('Generate Text By PLaMo...');
 
-		let options = {
+		const messages: PLaMoMessage[] = [];
+		if (aiChat.prompt?.trim()) {
+			messages.push({ role: 'system', content: aiChat.prompt });
+		}
+		if (aiChat.history) {
+			for (const entry of aiChat.history) {
+				if (!entry.content) continue;
+				messages.push({
+					role: entry.role === 'model' ? 'assistant' : entry.role === 'assistant' ? 'assistant' : 'user',
+					content: entry.content,
+				});
+			}
+		}
+		messages.push({ role: 'user', content: aiChat.question });
+
+		const model = config.pLaMoModel?.trim() || PLAMO_MODEL;
+		const options = {
 			url: aiChat.api,
 			headers: {
 				Authorization: 'Bearer ' + aiChat.key
 			},
 			json: {
-				model: 'plamo-2.0-prime',
-				messages: [
-					{ role: 'system', content: aiChat.prompt },
-					{ role: 'user', content: aiChat.question },
-				],
+				model,
+				messages,
+				max_tokens: 2048,
+				...(enableFunctionCalling ? {
+					tools: getOpenAIFunctionSchema(),
+					tool_choice: 'auto' as const,
+				} : {}),
+				...(aiChat.userId ? { safety_identifier: aiChat.userId } : {}),
 			},
 		};
-		this.log(JSON.stringify(options));
-		let res_data: any = null;
+		this.log(JSON.stringify({
+			url: options.url,
+			model,
+			messageCount: messages.length,
+			max_tokens: options.json.max_tokens,
+			functionCallingEnabled: enableFunctionCalling,
+		}));
 		try {
-			res_data = await got.post({
+			for (let round = 0; round <= 5; round++) {
+				const resData = await got.post({
+					url: options.url,
+					headers: options.headers,
+					json: options.json,
+					parseJson: (res: string) => JSON.parse(res)
+				}).json<PLaMoResponse>();
+				this.log(JSON.stringify(resData));
+
+				const responseMessage = resData.choices?.[0]?.message;
+				const toolCalls = responseMessage?.tool_calls;
+				if (!toolCalls || toolCalls.length === 0) {
+					return responseMessage?.content ?? null;
+				}
+				if (!enableFunctionCalling) {
+					throw new Error('PLaMo returned tool calls when function calling is disabled.');
+				}
+				if (round === 5) {
+					throw new Error('PLaMo exceeded the maximum number of function-calling rounds.');
+				}
+
+				messages.push({
+					role: 'assistant',
+					content: responseMessage.content ?? null,
+					tool_calls: toolCalls,
+				});
+				for (const toolCall of toolCalls) {
+					if (!toolCall.id || !toolCall.function?.name) {
+						throw new Error('PLaMo returned an invalid tool call.');
+					}
+					const args = JSON.parse(toolCall.function.arguments || '{}') as Record<string, any>;
+					if (toolCall.function.name === 'users_notes' && !args.userId && aiChat.userId) {
+						args.userId = aiChat.userId;
+					}
+					const result = await this.functionExecutor!.execute({
+						name: toolCall.function.name,
+						id: toolCall.id,
+						arguments: args,
+					});
+					messages.push({
+						role: 'tool',
+						tool_call_id: toolCall.id,
+						content: result,
+					});
+				}
+			}
+			throw new Error('PLaMo function-calling loop ended unexpectedly.');
+		} catch (err: unknown) {
+			this.log('Error By Call PLaMo');
+			if (err instanceof HTTPError) {
+				this.log(`HTTP ${err.response.statusCode}: ${err.response.body}`);
+			}
+			if (err instanceof Error) {
+				this.log(`${err.name}\n${err.message}\n${err.stack}`);
+			}
+		}
+		return null;
+	}
+
+	@bindThis
+	private async genTextBySarashina(aiChat: AiChat) {
+		this.log('Generate Text By Sarashina...');
+
+		const messages: { role: 'system' | 'user' | 'assistant'; content: string }[] = [];
+		if (aiChat.prompt?.trim()) {
+			messages.push({ role: 'system', content: aiChat.prompt });
+		}
+		if (aiChat.history) {
+			for (const entry of aiChat.history) {
+				if (!entry.content) continue;
+				messages.push({
+					role: entry.role === 'model' ? 'assistant' : entry.role === 'assistant' ? 'assistant' : 'user',
+					content: entry.content,
+				});
+			}
+		}
+		messages.push({ role: 'user', content: aiChat.question });
+
+		const model = config.sarashinaModel?.trim() || SARASHINA_MODEL;
+		const options = {
+			url: aiChat.api,
+			headers: {
+				Authorization: 'Bearer ' + aiChat.key
+			},
+			json: {
+				model,
+				messages,
+				max_completion_tokens: 2048,
+			},
+		};
+		this.log(JSON.stringify({
+			url: options.url,
+			model,
+			messageCount: messages.length,
+			max_completion_tokens: options.json.max_completion_tokens,
+		}));
+		try {
+			const resData: any = await got.post({
 				url: options.url,
 				headers: options.headers,
 				json: options.json,
 				parseJson: (res: string) => JSON.parse(res)
 			}).json();
-			this.log(JSON.stringify(res_data));
-			return res_data?.choices?.[0]?.message?.content ?? null;
+			this.log(JSON.stringify(resData));
+			return resData?.choices?.[0]?.message?.content ?? null;
 		} catch (err: unknown) {
-			this.log('Error By Call PLaMo');
+			this.log('Error By Call Sarashina');
+			if (err instanceof HTTPError) {
+				this.log(`HTTP ${err.response.statusCode}: ${err.response.body}`);
+			}
 			if (err instanceof Error) {
 				this.log(`${err.name}\n${err.message}\n${err.stack}`);
 			}
@@ -708,7 +879,7 @@ export default class extends Module {
 		}
 
 		// タイプを決定
-		let type = TYPE_GEMINI;
+		let type = this.getDefaultApiType();
 		if (msg.includes([KIGO + TYPE_GEMINI])) {
 			type = TYPE_GEMINI;
 		} else if (msg.includes([KIGO + 'chatgpt4'])) {
@@ -717,6 +888,8 @@ export default class extends Module {
 			type = 'chatgpt3.5';
 		} else if (msg.includes([KIGO + TYPE_PLAMO])) {
 			type = TYPE_PLAMO;
+		} else if (msg.includes([KIGO + TYPE_SARASHINA])) {
+			type = TYPE_SARASHINA;
 		}
 		const current : AiChatHist = {
 			postId: msg.id,
@@ -883,7 +1056,7 @@ export default class extends Module {
 		const current : AiChatHist = {
 			postId: choseNote.id,
 			createdAt: Date.now(),// 適当なもの
-			type: TYPE_GEMINI,		// 別のAPIをデフォルトにしてもよい
+			type: this.getDefaultApiType(),
 			fromMention: false,		// ランダムトークの場合はfalseとする
 		};
 		// AIに問い合わせ
@@ -921,8 +1094,8 @@ ${memoryText}\n
 この記憶を、重要な点(ユーザーとの約束、ユーザーが気になっているもの(好み)、気にした場所、藍に求めること、記憶してほしいことなど)を残し、記憶の種類ごとに箇条書きで要約してください。この際、AIの挙動やURLや重要でない情報を除き、最大300文字でまとめてください(返事は不要で、記憶情報のみ返却すること)。
 `;
 		let summary: string = '';
-		// Gemini優先、なければPLaMo
-		if (config.geminiProApiKey) {
+		const defaultApiType = this.getDefaultApiType();
+		if (defaultApiType === TYPE_GEMINI && config.geminiProApiKey) {
 			const aiChat: AiChat = {
 				question: prompt,
 				prompt: '',
@@ -932,7 +1105,7 @@ ${memoryText}\n
 				fromMention: true // 要約はメンションから来たものとする
 			};
 			summary = (await this.genTextByGemini(aiChat, [], true)).text;
-		} else if (config.pLaMoApiKey) {
+		} else if (defaultApiType === TYPE_PLAMO && config.pLaMoApiKey) {
 			const aiChat: AiChat = {
 				question: prompt,
 				prompt: '',
@@ -941,7 +1114,17 @@ ${memoryText}\n
 				history: [],
 				fromMention: true // 要約はメンションから来たものとする
 			};
-			summary = await this.genTextByPLaMo(aiChat) ?? '';
+			summary = await this.genTextByPLaMo(aiChat, false) ?? '';
+		} else if (defaultApiType === TYPE_SARASHINA && config.sarashinaApiKey) {
+			const aiChat: AiChat = {
+				question: prompt,
+				prompt: '',
+				api: SARASHINA_API,
+				key: config.sarashinaApiKey,
+				history: [],
+				fromMention: true // 要約はメンションから来たものとする
+			};
+			summary = await this.genTextBySarashina(aiChat) ?? '';
 		}
 		if (summary && summary.trim().length > 0) {
 			return summary.split('\n').map(m => m.trim()).filter(m => m.length > 0);
@@ -980,8 +1163,8 @@ ${text}\n
 返すのは、必ず1または0の数字1文字のみとし、他の文字列は含めないでください。
 `;
 		let responseText: string = '';
-		// Gemini優先、なければPLaMo
-		if (config.geminiProApiKey) {
+		const defaultApiType = this.getDefaultApiType();
+		if (defaultApiType === TYPE_GEMINI && config.geminiProApiKey) {
 			const aiChat: AiChat = {
 				question: prompt,
 				prompt: '',
@@ -991,7 +1174,7 @@ ${text}\n
 				fromMention: true // 判定はメンションから来たものとする
 			};
 			responseText = (await this.genTextByGemini(aiChat, [], false, true)).text ?? '';
-		} else if (config.pLaMoApiKey) {
+		} else if (defaultApiType === TYPE_PLAMO && config.pLaMoApiKey) {
 			const aiChat: AiChat = {
 				question: prompt,
 				prompt: '',
@@ -1000,7 +1183,17 @@ ${text}\n
 				history: [],
 				fromMention: true // 判定はメンションから来たものとする
 			};
-			responseText = await this.genTextByPLaMo(aiChat) ?? '';
+			responseText = await this.genTextByPLaMo(aiChat, false) ?? '';
+		} else if (defaultApiType === TYPE_SARASHINA && config.sarashinaApiKey) {
+			const aiChat: AiChat = {
+				question: prompt,
+				prompt: '',
+				api: SARASHINA_API,
+				key: config.sarashinaApiKey,
+				history: [],
+				fromMention: true // 判定はメンションから来たものとする
+			};
+			responseText = await this.genTextBySarashina(aiChat) ?? '';
 		}
 		if (responseText && responseText.trim().length > 0) {
 			return responseText.trim() === '1';
@@ -1110,6 +1303,25 @@ ${text}\n
 				text = await this.genTextByPLaMo(aiChat);
 				break;
 
+			case TYPE_SARASHINA:
+				// Sarashinaの場合、APIキーが必須
+				if (!config.sarashinaApiKey) {
+					msg.reply(serifs.aichat.nothing(exist.type));
+					return false;
+				}
+				aiChat = {
+					question: question,
+					prompt: prompt,
+					api: SARASHINA_API,
+					key: config.sarashinaApiKey,
+					history: exist.history,
+					friendName: friendName,
+					fromMention: exist.fromMention,
+					userId: msg.userId
+				};
+				text = await this.genTextBySarashina(aiChat);
+				break;
+
 			default:
 				msg.reply(serifs.aichat.nothing(exist.type));
 				return false;
@@ -1149,8 +1361,8 @@ ${text}\n
 		}
 		exist.history.push({ role: 'user', content: question });
 		// modelResponsePartsが存在する場合はそれを保存、なければcontentを保存
-		exist.history.push({ 
-			role: 'model', 
+		exist.history.push({
+			role: 'model',
 			content: processedText,
 			...(modelResponseParts.length > 0 && { parts: modelResponseParts })
 		});

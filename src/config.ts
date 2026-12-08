@@ -9,11 +9,16 @@ type Config = {
 	reversiEnabled: boolean;
 	notingEnabled: boolean;
 	chartEnabled: boolean;
+	mazePostingEnabled?: boolean;
 	serverMonitoring: boolean;
 	checkEmojisEnabled?: boolean;
 	checkEmojisAtOnce?: boolean;
 	geminiProApiKey?: string;
 	pLaMoApiKey?: string;
+	pLaMoModel?: string;
+	sarashinaApiKey?: string;
+	sarashinaModel?: string;
+	aichatDefaultApi?: string;
 	prompt?: string;
 	aichatRandomTalkEnabled?: boolean;
 	aichatRandomTalkProbability?: string;

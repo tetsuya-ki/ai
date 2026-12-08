@@ -2,7 +2,7 @@
 
 ## Overview
 
-The aichat module now supports **Function Calling** with Gemini API, allowing the AI to call predefined functions to fetch real-world data and make informed decisions based on the results.
+The aichat module supports **Function Calling** with Gemini and PLaMo APIs, allowing the AI to call predefined functions to fetch Misskey data and use it in responses.
 
 ## Architecture
 
@@ -12,16 +12,20 @@ The aichat module now supports **Function Calling** with Gemini API, allowing th
    - `FunctionSchema`: Type definition for function metadata
    - `AVAILABLE_FUNCTIONS`: Array of callable functions
    - `getGeminiFunctionSchema()`: Exports schemas for Gemini API
+   - `getOpenAIFunctionSchema()`: Exports OpenAI-compatible schemas for PLaMo API
 
 2. **`function-executor.ts`** - Function execution handler
    - `FunctionExecutor`: Class that handles function execution
    - Maps function names to actual implementations
-   - Returns JSON results to Gemini API
+   - Returns JSON results to the requesting model
 
 3. **`index.ts` (aichat module)** - Integration point
-   - Passes function schemas to Gemini API
-   - Detects function calls in API responses
-   - Executes functions and feeds results back to API
+   - Passes provider-specific function schemas to Gemini or PLaMo
+   - Executes returned function calls and sends results back to the model
+
+PLaMo function calling is enabled for normal conversations. It follows the Chat Completions `tools` / `tool_calls` protocol and is disabled for memory summaries and sensitive-content checks.
+
+PLaMo's API does not allow `tools` or `tool_choice` alongside `web_search_options`; this integration sends function tools without web search options.
 
 ## Current Implementation
 
@@ -49,6 +53,18 @@ AI question: "What has @user recently posted?"
 → Result: Array of recent notes
 → AI: "Based on their recent posts..."
 ```
+
+#### Other available functions
+
+- `notes_local_timeline`: retrieves recent posts from the local timeline.
+- `users_search`: searches users by username or display name; results include their IDs for follow-up calls.
+- `notes_search`: searches posts by text, with optional date, user, host, or channel filters.
+- `channels_search`: searches channels by name or description.
+- `channels_timeline`: retrieves posts from a channel by channel ID.
+- `notes_conversation`: retrieves the conversation thread for a post.
+- `notes_children`: retrieves replies to a post.
+
+Search and timeline functions return at most 20 results per call. Post results are limited to IDs, timestamps, text, visibility, author, and reply ID to keep function output bounded.
 
 ## Adding New Functions
 
